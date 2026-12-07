@@ -1,0 +1,6 @@
+{
+  "main": {
+    "token": "ghp_REPLACE_WITH_YOUR_PAT",
+    "user": "your-github-login"
+  }
+}

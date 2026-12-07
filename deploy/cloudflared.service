@@ -1,0 +1,16 @@
+# Optional: expose the gateway over Cloudflare Tunnel (HTTPS front, no open port).
+# The gateway itself only speaks plain HTTP; the tunnel terminates TLS.
+[Unit]
+Description=Cloudflare Tunnel - github-gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cloudflared --no-autoupdate tunnel run --token-file /opt/github-gateway/out/.tunnel_token
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

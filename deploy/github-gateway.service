@@ -1,0 +1,17 @@
+[Unit]
+Description=GitHub Gateway (fixed egress + token injection)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/github-gateway
+ExecStart=/usr/bin/python3 /opt/github-gateway/src/gateway.py
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+StandardOutput=append:/opt/github-gateway/out/gateway.stdout
+StandardError=append:/opt/github-gateway/out/gateway.stderr
+
+[Install]
+WantedBy=multi-user.target

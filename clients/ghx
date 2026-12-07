@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# ghx — GitHub 网关客户端（在网关机上运行；本地用 --remote）
+set -euo pipefail
+
+ROOT="${GW_ROOT:-/opt/github-gateway}"
+GW_URL="${GW_URL:-http://127.0.0.1:8787}"
+GW_KEY="${GW_KEY:-$(cat "$ROOT/out/gateway.key" 2>/dev/null || true)}"
+ACCT="${GW_ACCT:-main}"
+
+die() { echo "ERR: $*" >&2; exit 1; }
+[ -n "$GW_KEY" ] || die "GW_KEY 缺失"
+
+tok() { jq -r --arg a "$ACCT" '.[$a].token // .main.token // empty' "$ROOT/accounts.json"; }
+usr() { jq -r --arg a "$ACCT" '.[$a].user // .main.user // "unknown"' "$ROOT/accounts.json"; }
+api() { local path="$1"; shift; curl -sS --max-time 40 -H "X-GW-Key: $GW_KEY" -H 'Accept: application/vnd.github+json' "$GW_URL/__gh/$ACCT$path" "$@"; }
+
+cmd="${1:-help}"; shift || true
+
+case "$cmd" in
+  status)
+    curl -sS -H "X-GW-Key: $GW_KEY" "$GW_URL/__gh/_status" | jq .
+    ;;
+  whoami)
+    api /user | jq -c '{login,id,name,plan:.plan.name,public_repos,total_private_repos:.total_private_repos,msg:.message}'
+    ;;
+  repos)
+    api "/user/repos?per_page=100&sort=updated" | jq -r '.[] | "\(.full_name)\t\(.private)\t\(.pushed_at)"' 2>/dev/null || api "/user/repos?per_page=100&sort=updated" | jq .
+    ;;
+  create)
+    name="${1:?用法: ghx create <name> [private|public]}"
+    vis="${2:-private}"
+    priv=false; [ "$vis" = "private" ] && priv=true
+    api /user/repos -X POST -d "{\"name\":\"$name\",\"private\":$priv,\"auto_init\":false}" \
+      | jq -c '{full_name,html_url,private,ssh_url,msg:.message}'
+    ;;
+  push)
+    dir="${1:?用法: ghx push <本地目录> <owner/repo> [branch]}"
+    slug="${2:?用法: ghx push <本地目录> <owner/repo> [branch]}"
+    br="${3:-main}"
+    T="$(tok)"; [ -n "$T" ] || die "accounts.json 里没有 $ACCT 的 token"
+    [ -d "$dir" ] || die "目录不存在: $dir"
+    (
+      cd "$dir"
+      [ -d .git ] || git init -q -b "$br"
+      git add -A
+      git -c user.name="$(usr)" -c user.email="$(usr)@users.noreply.github.com" \
+          commit -qm "sync $(date -u +%FT%TZ)" 2>/dev/null || true
+      git remote remove origin 2>/dev/null || true
+      git remote add origin "https://github.com/$slug.git"
+      AUTH="$(printf 'x-access-token:%s' "$T" | base64 -w0)"
+      git -c http.proxy="http://u:$GW_KEY@127.0.0.1:8787" \
+          -c http.extraHeader="Authorization: Basic $AUTH" \
+          push -u origin "HEAD:$br" 2>&1 | tail -5
+    )
+    ;;
+  clone)
+    slug="${1:?用法: ghx clone <owner/repo> [dir]}"
+    git -c http.proxy="http://u:$GW_KEY@127.0.0.1:8787" clone "https://github.com/$slug.git" "${2:-}"
+    ;;
+  proxy)
+    HOSTIP="${GW_HOST:?set GW_HOST to your gateway server IP}"
+    cat <<EOF
+# --- 网关机上 ---
+export GW_KEY=$GW_KEY
+export HTTPS_PROXY=http://u:$GW_KEY@127.0.0.1:8787
+
+# --- 自己的电脑: API 走 Tunnel ---
+export GH_GATEWAY_API="${GW_PANEL:?set GW_PANEL to your panel URL}"
+export GH_GATEWAY_KEY=$GW_KEY
+ghapi() { curl -sS -H "X-GW-Key: $GW_KEY" "$GH_GATEWAY_API/__gh/$ACCT\$1"; }
+
+# --- 自己的电脑: git 走 SSH 隧道 ---
+ssh -f -N -L 8787:127.0.0.1:8787 root@$HOSTIP
+git config --global http.https://github.com.proxy http://u:$GW_KEY@127.0.0.1:8787
+EOF
+    ;;
+  raw)
+    curl -sS -H "X-GW-Key: $GW_KEY" "$GW_URL/__gh/$ACCT${1:?用法: ghx raw /path}"
+    ;;
+  *)
+    cat <<'EOF'
+ghx — GitHub 网关客户端
+  ghx status                       网关状态 + 账号 token 情况
+  ghx whoami                       当前账号身份
+  ghx repos                        列出仓库
+  ghx create <name> [private|public]
+  ghx push <目录> <owner/repo> [branch]
+  ghx clone <owner/repo> [dir]
+  ghx proxy                        打印本地代理配置
+  ghx raw <api-path>               裸调 API（GET）
+环境变量: GW_ACCT(默认 main) GW_KEY GW_URL GW_ROOT GW_HOST
+EOF
+    ;;
+esac
